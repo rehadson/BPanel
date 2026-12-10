@@ -104,6 +104,22 @@ The uploaded example TIFF files store Brillouin shift and FWHM values around 50,
 
 This is editable in the GUI. Verify the factor against the unit convention used by your acquisition/export software before publication. The program never changes the raw TIFF values.
 
+## Water-reference normalization (v1.8.0)
+
+Absolute Brillouin shifts and widths depend on the laser wavelength, the scattering geometry and the temperature, which makes them hard to compare between setups. Following Antonacci et al., *Biophys. Rev.* 12, 615–624 (2020), [doi:10.1007/s12551-020-00701-9](https://doi.org/10.1007/s12551-020-00701-9), the app can display shift and width relative to distilled water:
+
+    ν̄B = νB / νB(W) − 1        Γ̄B = ΓB / ΓB(W) − 1
+
+where νB(W) and ΓB(W) are the shift and width of distilled water measured **on the same setup under the same thermodynamic conditions** as the sample.
+
+How to use it:
+
+1. Measure distilled water and note its shift (and/or width) in the same units as the scaled data. With the default scale factor of `0.0001` this is GHz.
+2. In the **shift** or **width** tab, enter the value in **Water shift νB(W)** / **Water width ΓB(W)**.
+3. Tick **Normalize**. A manual range is converted for you (for example 5.0–5.5 GHz with water at 5.0 GHz becomes 0.0–0.1), and a default colorbar title is replaced by ν̄B / Γ̄B. Custom titles are kept.
+
+Unticking converts the manual range back and restores the default title. The normalization is applied after scale factor and offset and affects the preview, range modes, colorbars and all exports. The water values are saved in settings files and in the JSON written next to each export. The source TIFFs are never modified.
+
 ## Range modes
 
 - **Manual shared range**: best for quantitative comparison between measurements. The same min/max is used in every column for that row.

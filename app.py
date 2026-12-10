@@ -48,14 +48,19 @@ matplotlib.use("Agg")
 from panel_engine import (
     CHANNEL_ORDER,
     DATA_CHANNELS,
+    NORMALIZABLE_CHANNELS,
+    NORMALIZED_COLORBAR_LABELS,
     ChannelSettings,
     LayoutSettings,
     Measurement,
     PanelConfig,
     StackSettings,
     ScaleBarSettings,
+    default_channel_settings,
+    denormalize_from_water,
     load_config,
     make_default_config,
+    normalize_to_water,
     render_panel,
     export_individual_images,
     save_config,
@@ -63,7 +68,7 @@ from panel_engine import (
 )
 
 
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.8.0"
 APP_TITLE = f"Brillouin Publication Panel Builder v{APP_VERSION}"
 
 
@@ -131,6 +136,8 @@ class ChannelEditor(QWidget):
         self.colorbar_label = None
         self.colorbar_ticks = None
         self.colorbar_tick_style = None
+        self.water_reference = None
+        self.normalize_to_water = None
 
         if self.is_data:
             self.cmap = QComboBox()
@@ -187,6 +194,51 @@ class ChannelEditor(QWidget):
             self.range_mode.currentIndexChanged.connect(self._update_range_controls)
             self.colorbar_tick_style.currentIndexChanged.connect(self._update_range_controls)
 
+        if channel in NORMALIZABLE_CHANNELS:
+            symbol = "\u03bd" if channel == "shift" else "\u0393"
+            quantity = "shift" if channel == "shift" else "width"
+
+            separator = QFrame()
+            separator.setFrameShape(QFrame.HLine)
+            separator.setFrameShadow(QFrame.Sunken)
+            form.addRow(separator)
+            heading = QLabel("Water-reference normalization")
+            heading.setStyleSheet("font-weight: bold;")
+            form.addRow(heading)
+
+            self.water_reference = QDoubleSpinBox()
+            self.water_reference.setDecimals(4)
+            self.water_reference.setRange(0.0, 1e6)
+            self.water_reference.setSingleStep(0.01)
+            self.water_reference.setSpecialValueText("not set")
+            self.water_reference.setToolTip(
+                f"Brillouin {quantity} of distilled water, measured on the same setup "
+                "under the same thermodynamic conditions (temperature, wavelength, "
+                "geometry) as the sample.\n"
+                "Units must match the scaled data, i.e. the values after scale factor "
+                "and offset (GHz with the default settings)."
+            )
+            form.addRow(f"Water {quantity} {symbol}B(W)", self.water_reference)
+
+            self.normalize_to_water = QCheckBox(
+                f"Normalize: {symbol}\u0304B = {symbol}B / {symbol}B(W) \u2212 1"
+            )
+            form.addRow(self.normalize_to_water)
+
+            note = QLabel(
+                "Following Antonacci et al., Biophys. Rev. 12, 615\u2013624 (2020), "
+                "doi:10.1007/s12551-020-00701-9. Applied after scale factor and offset; "
+                "the source TIFFs are never modified."
+            )
+            note.setWordWrap(True)
+            note.setStyleSheet("color: gray; font-size: 8pt;")
+            form.addRow(note)
+
+            self.water_reference.valueChanged.connect(self._update_range_controls)
+            # clicked (not toggled) fires only on user interaction, so loading
+            # settings via setChecked() never re-converts the manual range.
+            self.normalize_to_water.clicked.connect(self._on_normalize_clicked)
+
         self.set_settings(settings)
 
     def _set_combo_text(self, combo: QComboBox, text: str) -> None:
@@ -206,6 +258,44 @@ class ChannelEditor(QWidget):
         self.percentile_high.setEnabled(mode == "percentile")
         if self.colorbar_ticks is not None and self.colorbar_tick_style is not None:
             self.colorbar_ticks.setEnabled(self.colorbar_tick_style.currentData() != "minmax")
+        if self.normalize_to_water is not None:
+            # Always allow unchecking; only allow checking once a water value is set.
+            self.normalize_to_water.setEnabled(
+                self.water_reference.value() > 0.0 or self.normalize_to_water.isChecked()
+            )
+
+    def _denormalize_for_display(self, value: float, water: float) -> float:
+        """Convert a normalized range limit back to absolute units.
+
+        The range spin boxes keep only a few decimals, so the normalized limit is
+        itself rounded and a plain (value + 1) * water gives e.g. 5.000001 instead
+        of 5.0. Return the shortest decimal number that normalizes to the same
+        displayed value, falling back to the exact inverse.
+        """
+        exact = denormalize_from_water(value, water)
+        decimals = self.vmin.decimals()
+        target = round(value, decimals)
+        for places in range(decimals + 1):
+            candidate = round(exact, places)
+            if round(normalize_to_water(candidate, water), decimals) == target:
+                return candidate
+        return exact
+
+    def _on_normalize_clicked(self, checked: bool) -> None:
+        water = self.water_reference.value()
+        if water > 0.0 and self.range_mode.currentData() == "manual":
+            convert = normalize_to_water if checked else self._denormalize_for_display
+            self.vmin.setValue(convert(self.vmin.value(), water))
+            self.vmax.setValue(convert(self.vmax.value(), water))
+
+        absolute_label = default_channel_settings()[self.channel].colorbar_label
+        normalized_label = NORMALIZED_COLORBAR_LABELS[self.channel]
+        current = self.colorbar_label.text().strip()
+        if checked and current in ("", absolute_label):
+            self.colorbar_label.setText(normalized_label)
+        elif not checked and current == normalized_label:
+            self.colorbar_label.setText(absolute_label)
+        self._update_range_controls()
 
     def set_settings(self, settings: ChannelSettings) -> None:
         self.enabled.setChecked(settings.enabled)
@@ -226,6 +316,9 @@ class ChannelEditor(QWidget):
             self.colorbar_ticks.setValue(settings.colorbar_ticks)
             style_index = self.colorbar_tick_style.findData(settings.colorbar_tick_style)
             self.colorbar_tick_style.setCurrentIndex(max(0, style_index))
+            if self.normalize_to_water is not None:
+                self.water_reference.setValue(settings.water_reference)
+                self.normalize_to_water.setChecked(settings.normalize_to_water)
             self._update_range_controls()
 
     def settings(self) -> ChannelSettings:
@@ -247,6 +340,9 @@ class ChannelEditor(QWidget):
             result.colorbar_label = self.colorbar_label.text().strip()
             result.colorbar_ticks = self.colorbar_ticks.value()
             result.colorbar_tick_style = self.colorbar_tick_style.currentData() or "numeric"
+        if self.normalize_to_water is not None:
+            result.water_reference = self.water_reference.value()
+            result.normalize_to_water = self.normalize_to_water.isChecked()
         return result
 
 

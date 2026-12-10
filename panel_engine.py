@@ -18,6 +18,10 @@ import tifffile
 
 CHANNEL_ORDER = ["brightfield", "shift", "width", "intensity"]
 DATA_CHANNELS = {"shift", "width", "intensity"}
+# Channels that can be normalized to a distilled-water reference following
+# Antonacci et al., Biophys. Rev. 12, 615-624 (2020), doi:10.1007/s12551-020-00701-9.
+NORMALIZABLE_CHANNELS = {"shift", "width"}
+NORMALIZED_COLORBAR_LABELS = {"shift": r"$\bar{\nu}_B$", "width": r"$\bar{\Gamma}_B$"}
 
 CHANNEL_FILE_PATTERNS = {
     "shift": re.compile(
@@ -108,6 +112,8 @@ class ChannelSettings:
     colorbar_ticks: int = 6
     colorbar_tick_style: str = "numeric"  # numeric, minmax
     interpolation: str = "nearest"
+    normalize_to_water: bool = False
+    water_reference: float = 0.0  # same units as the scaled data (GHz by default)
 
 
 @dataclass
@@ -446,16 +452,56 @@ def load_data_image(path: str | Path, plane_index: int = 0) -> np.ndarray:
     return stack[index]
 
 
+def normalize_to_water(values, water_reference: float):
+    """Water-referenced normalization (Antonacci et al., Biophys. Rev. 2020).
+
+    Returns ``values / water_reference - 1`` for scalars or arrays, i.e.
+    nu_bar_B = nu_B / nu_B(W) - 1 and Gamma_bar_B = Gamma_B / Gamma_B(W) - 1.
+    """
+    water = float(water_reference)
+    if not math.isfinite(water) or water <= 0.0:
+        raise ValueError(
+            f"Water reference must be a finite positive number, got {water_reference!r}."
+        )
+    return values / water - 1.0
+
+
+def denormalize_from_water(values, water_reference: float):
+    """Inverse of :func:`normalize_to_water`."""
+    return (values + 1.0) * float(water_reference)
+
+
+def apply_channel_transform(array: np.ndarray, settings: ChannelSettings) -> np.ndarray:
+    """Convert raw data to display values: scale/offset, then optional water normalization."""
+    values = array * settings.scale_factor + settings.offset
+    if settings.normalize_to_water:
+        values = normalize_to_water(values, settings.water_reference)
+    return values
+
+
 def transformed_stack(path: str | Path, settings: ChannelSettings) -> np.ndarray:
     array = load_data_stack(path)
-    return array * settings.scale_factor + settings.offset
+    return apply_channel_transform(array, settings)
 
 
 def transformed_data(
     path: str | Path, settings: ChannelSettings, plane_index: int = 0
 ) -> np.ndarray:
     array = load_data_image(path, plane_index=plane_index)
-    return array * settings.scale_factor + settings.offset
+    return apply_channel_transform(array, settings)
+
+
+def _colorbar_tick_values(vmin: float, vmax: float, count: int) -> np.ndarray:
+    """Evenly spaced ticks, with floating-point residue around zero snapped to 0.
+
+    Water-normalized ranges often straddle zero, where np.linspace would otherwise
+    produce labels such as -1.11e-16 instead of 0.
+    """
+    ticks = np.linspace(vmin, vmax, count)
+    span = abs(vmax - vmin)
+    if span > 0:
+        ticks[np.abs(ticks) < span * 1e-9] = 0.0
+    return ticks
 
 
 def _finite_values(arrays: Iterable[np.ndarray]) -> np.ndarray:
@@ -605,7 +651,7 @@ def _add_colorbar(
         colorbar.ax.set_yticklabels(["Min", "Max"])
     else:
         ticks = max(2, int(settings.colorbar_ticks))
-        colorbar = figure.colorbar(scalar, cax=cax, ticks=np.linspace(vmin, vmax, ticks))
+        colorbar = figure.colorbar(scalar, cax=cax, ticks=_colorbar_tick_values(vmin, vmax, ticks))
         colorbar.ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("{x:.4g}"))
     colorbar.ax.tick_params(
         labelsize=max(5.0, layout.font_size_pt * 0.75), length=2
@@ -1308,7 +1354,7 @@ def _render_individual_tile(
             colorbar.ax.set_yticklabels(["Min", "Max"])
         else:
             ticks = max(2, int(settings.colorbar_ticks))
-            colorbar = figure.colorbar(scalar, cax=cax, ticks=np.linspace(vmin, vmax, ticks))
+            colorbar = figure.colorbar(scalar, cax=cax, ticks=_colorbar_tick_values(vmin, vmax, ticks))
             colorbar.ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("{x:.4g}"))
         colorbar.ax.tick_params(labelsize=max(5.0, layout.font_size_pt * 0.75), length=2)
         colorbar.outline.set_linewidth(0.5)

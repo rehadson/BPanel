@@ -1,0 +1,17 @@
+Brillouin Publication Panel Builder v1.8.0
+
+New
+- Water-reference normalization of Brillouin shift and width, following Antonacci et al., Biophys. Rev. 12, 615-624 (2020), doi:10.1007/s12551-020-00701-9:
+    nu_bar_B    = nu_B    / nu_B(W)    - 1
+    Gamma_bar_B = Gamma_B / Gamma_B(W) - 1
+  where nu_B(W) and Gamma_B(W) are the shift and width of distilled water measured on the same setup under the same thermodynamic conditions as the sample.
+- The shift and width tabs have a "Water-reference normalization" section: enter the water value (same units as the scaled data, GHz with the default settings) and tick "Normalize". The checkbox stays disabled until a water value is entered.
+- The normalization is applied after scale factor and offset, everywhere data is displayed: preview, ranges (manual, data min/max, percentile), colorbars, panel export, individual image export and Z-stack batch export. The source TIFFs are never modified.
+- Ticking or unticking Normalize converts the manual min/max between absolute and normalized values (e.g. 5.0-5.5 GHz with water 5.0 GHz becomes 0.0-0.1), and switches the default colorbar title to/from the normalized symbol. Custom colorbar titles are left untouched.
+
+Fixes
+- Unticking Normalize restores the original manual range exactly (e.g. 5.0-5.5, not 5.000001-5.500002) even with a non-round water value or after reloading saved settings; the 6-decimal range boxes no longer leave rounding residue.
+- Colorbar ticks that should read 0 no longer show floating-point residue such as -1.11e-16 (common with normalized ranges that cross zero).
+
+Compatibility
+- Settings files gain two per-channel keys, normalize_to_water and water_reference. Older settings files load unchanged, with normalization off.
